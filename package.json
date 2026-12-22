@@ -1,0 +1,50 @@
+{
+  "name": "dsh-plan-ledger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "每个对话专属的长期计划账本：助手写入，展示在原生会话面板（环境、子智能体所在面板）的「计划账本」分区，完成或取消的条目保留并逐轮淡化。",
+  "license": "SEE LICENSE IN LICENSE",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "plan",
+    "todo"
+  ],
+  "scripts": {
+    "test": "node --test tests/core.test.mjs tests/client.test.mjs tests/host.test.mjs",
+    "check": "node --check index.js && node --check client.js && node --check lib/core.js"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-session-panel"
+      ]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Plan ledger",
+    "description": "A read-only, long-lived plan section inside the native Session panel (the panel that lists the current environment and subagents), one per conversation. The assistant records and updates items through the plan_board tool; completed or cancelled items stay in place with a strike-through and fade over turns, while open items remain until explicitly closed. The section is hidden while there is no plan, does not occupy the right sidebar, and is separate from the temporary todo_write list; only the assistant writes and the user only reads."
+  }
+}
