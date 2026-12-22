@@ -32,7 +32,7 @@
 1. 克隆本仓库：
 
    ```bash
-   git clone https://github.com/<your-name>/dsh-plan-ledger.git
+   git clone https://github.com/lattemint/dsh-plan-ledger.git
    ```
 
 2. 在 DSH 打开 **插件** 页面，选择添加本地插件，指向刚克隆的目录。

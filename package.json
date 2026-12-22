@@ -5,6 +5,14 @@
   "type": "module",
   "description": "每个对话专属的长期计划账本：助手写入，展示在原生会话面板（环境、子智能体所在面板）的「计划账本」分区，完成或取消的条目保留并逐轮淡化。",
   "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lattemint/dsh-plan-ledger.git"
+  },
+  "homepage": "https://github.com/lattemint/dsh-plan-ledger#readme",
+  "bugs": {
+    "url": "https://github.com/lattemint/dsh-plan-ledger/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
