@@ -27,7 +27,7 @@
 
 ## 安装
 
-环境要求：DeepSeek Harness `^0.3.0-rc.4`（在 `0.3.0-rc.4` 上验证）。无需安装 npm 依赖，也不需要构建步骤。
+环境要求：DeepSeek Harness `^0.3.0-rc.4`（已在 `0.3.0-rc.4` 上验证）。无需安装 npm 依赖，也不需要构建步骤。
 
 1. 克隆本仓库：
 
@@ -42,7 +42,7 @@
 
 ## 使用
 
-不需要手动维护清单。直接让助手做事即可：
+无需手动维护清单。直接让助手做事即可：
 
 - 多步骤、跨轮或值得记住的任务开始时，助手先调用 `plan_board` 的 `add`，把用户能看懂的待办写进本对话的账本。
 - 开始时可以写清完成条件（`doneWhen`）。完成时必须给出实际核验依据（`check`）。未达到标准就保持未完成。
@@ -115,6 +115,4 @@ dsh-plan-ledger/
 
 本项目采用 **MITNC-1.0（MIT + NO CLAUDE License）**，SPDX：`LicenseRef-MITNC-1.0`。它在 MIT 风格授权基础上排除 Anthropic, PBC 及其关联方，并保留相应的文本与数据挖掘权利。完整条款见 [LICENSE](LICENSE)。许可证原文与说明见 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 
-> MITNC-1.0 是源码可用（source-available）的自定义许可证，不是 OSI 批准的开源许可证。`package.json` 按 npm 约定标记为 `SEE LICENSE IN LICENSE`。
-
-`LICENSE` 中的版权行目前是 `Copyright (c) 2026 dsh-plan-ledger contributors`，发布前可按需替换为你的名字或组织名。
+`Copyright (c) 2026 LatteMint`
