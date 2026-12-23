@@ -21,21 +21,24 @@ function createClient(storage) {
   const locale = { name: 'zh' };
   let dictionaries;
   const registrations = [];
-  const unmounted = [];
   const effectLabels = [];
+  let runtime = null;
 
   const fakeReact = {
     createElement(type, props, ...children) {
       const nextProps = { ...(props || {}) };
       if (children.length === 1) nextProps.children = children[0];
       else if (children.length > 1) nextProps.children = children;
-      if (typeof type === 'function') return type(nextProps);
       return { type, props: nextProps };
     },
-    useReducer(_reducer, initial) { return [initial, () => {}]; },
-    useEffect(effect) {
-      const cleanup = effect();
-      if (typeof cleanup === 'function') unmounted.push(cleanup);
+    useState(initial) {
+      return runtime.useState(initial);
+    },
+    useReducer(reducer, initial) {
+      return runtime.useReducer(reducer, initial);
+    },
+    useEffect(effect, deps) {
+      runtime.useEffect(effect, deps);
     },
   };
 
@@ -74,18 +77,134 @@ function createClient(storage) {
   assert.deepEqual([...plugin.inject].sort(), ['locale', 'slots']);
   plugin.apply(ctx);
 
-  let entry;
   assert.equal(registrations.length, 1);
-  entry = registrations[0];
+  const entry = registrations[0];
   assert.equal(entry.slot, 'conversation.session.panel.section');
   assert.equal(entry.registration.definition.id, 'plan-ledger');
+  const Component = entry.registration.component;
+
+  function createHarness(initialProps) {
+    let props = initialProps;
+    const instances = new Map();
+    let dirty = false;
+    let pendingEffects = [];
+    let current = null;
+
+    function schedule() {
+      dirty = true;
+    }
+
+    function renderNode(node, path) {
+      if (Array.isArray(node)) return node.map((child, index) => renderNode(child, `${path}[${index}]`));
+      if (node === null || node === undefined || typeof node === 'boolean') return null;
+      if (typeof node === 'string' || typeof node === 'number') return node;
+      if (typeof node.type === 'function') {
+        const key = node.props && node.props.key !== undefined ? `:${String(node.props.key)}` : '';
+        const componentPath = `${path}/${node.type.name || 'Component'}${key}`;
+        let instance = instances.get(componentPath);
+        if (!instance) {
+          instance = { hooks: [] };
+          instances.set(componentPath, instance);
+        }
+        const previous = current;
+        current = { instance, index: 0, path: componentPath };
+        const output = node.type(node.props || {});
+        current = previous;
+        return renderNode(output, componentPath);
+      }
+      const nextProps = { ...(node.props || {}) };
+      const children = nextProps.children;
+      delete nextProps.children;
+      nextProps.children = children === undefined ? undefined : renderNode(children, `${path}/<${node.type}>`);
+      return { type: node.type, props: nextProps };
+    }
+
+    runtime = {
+      useState(initial) {
+        const { instance, index } = current;
+        const hookIndex = index;
+        current.index += 1;
+        if (!(hookIndex in instance.hooks)) {
+          instance.hooks[hookIndex] = { value: typeof initial === 'function' ? initial() : initial };
+        }
+        const hook = instance.hooks[hookIndex];
+        const setter = next => {
+          const value = typeof next === 'function' ? next(hook.value) : next;
+          if (!Object.is(value, hook.value)) {
+            hook.value = value;
+            schedule();
+          }
+        };
+        return [hook.value, setter];
+      },
+      useReducer(reducer, initial) {
+        const { instance, index } = current;
+        const hookIndex = index;
+        current.index += 1;
+        if (!(hookIndex in instance.hooks)) instance.hooks[hookIndex] = { value: initial };
+        const hook = instance.hooks[hookIndex];
+        const dispatch = action => {
+          const next = reducer(hook.value, action);
+          if (!Object.is(next, hook.value)) {
+            hook.value = next;
+            schedule();
+          }
+        };
+        return [hook.value, dispatch];
+      },
+      useEffect(effect, deps) {
+        const { instance, index } = current;
+        const hookIndex = index;
+        current.index += 1;
+        const previous = instance.hooks[hookIndex];
+        const changed = !previous || !deps || deps.length !== (previous.deps || []).length
+          || deps.some((dep, at) => !Object.is(dep, (previous.deps || [])[at]));
+        if (!changed) return;
+        pendingEffects.push(() => {
+          if (previous && typeof previous.cleanup === 'function') previous.cleanup();
+          const cleanup = effect();
+          instance.hooks[hookIndex] = { deps, cleanup };
+        });
+      },
+    };
+
+    function render() {
+      let guard = 0;
+      while (guard < 10) {
+        guard += 1;
+        dirty = false;
+        pendingEffects = [];
+        const tree = renderNode({ type: Component, props }, 'root');
+        const effects = pendingEffects;
+        pendingEffects = [];
+        for (const effect of effects) effect();
+        if (!dirty) return tree;
+      }
+      throw new Error('render loop did not settle');
+    }
+
+    return {
+      render,
+      setProps(next) { props = next; },
+      click(tree, predicate) {
+        let target;
+        nodes(tree, node => {
+          if (node && node.type === 'button' && predicate(node)) target = node;
+        });
+        assert.ok(target, 'button not found');
+        target.props.onClick();
+        return render();
+      },
+      fingerprint: () => [...instances.keys()].join('|'),
+    };
+  }
 
   return {
     locale,
     effectLabels,
     definition: entry.registration.definition,
-    PlanSection: entry.registration.component,
-    cleanup() { for (const fn of unmounted.splice(0)) fn(); },
+    PlanSection: Component,
+    createHarness,
   };
 }
 
@@ -113,134 +232,253 @@ function textOf(node) {
   return text;
 }
 
-function sampleBoard({ currentTurn = 6, mid = false, old = false } = {}) {
+function allByType(tree, type) {
+  const found = [];
+  nodes(tree, node => {
+    if (node && typeof node === 'object' && node.type === type) found.push(node);
+  });
+  return found;
+}
+
+function buttons(tree) {
+  const found = allByType(tree, 'button');
+  assert.ok(found.length > 0);
+  for (const button of found) {
+    assert.equal(typeof button.props.onClick, 'function');
+    assert.equal(typeof button.props['aria-expanded'], 'boolean');
+    assert.match(button.props.className, /dshpl-(ledger|group|item)-toggle/);
+    assert.match(button.props['aria-controls'], /^dshpl-/);
+  }
+  return found;
+}
+
+function localDayStart(daysAgo) {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, 12, 0, 0, 0).getTime();
+}
+
+function sampleBoard(currentTurn = 7) {
+  const today = localDayStart(0);
+  const yesterday = localDayStart(1);
   return {
-    revision: 2,
+    revision: 4,
     currentTurn,
-    counts: { open: 1, done: 1, cancelled: 0, total: 2 },
+    counts: { open: 1, done: 2, cancelled: 0, total: 3 },
     items: [
       {
-        id: 'P-1', title: 'todo1', status: 'done', createdTurn: 6, changedTurn: 6,
-        closedTurn: old ? 4 : mid ? 5 : 6, doneWhen: '验证第一条测试计划', check: '已核验：计划出现在会话面板',
+        id: 'P-1', title: '昨天完成的旧条目', status: 'done', createdTurn: 5, changedTurn: 5, closedTurn: 5,
+        createdAt: yesterday, doneWhen: '旧条件', check: '昨天核验',
       },
-      { id: 'P-2', title: 'todo2', status: 'open', createdTurn: 6, changedTurn: 6, doneWhen: '下轮完成' },
+      {
+        id: 'P-2', title: '今天未完成的条目', status: 'open', createdTurn: 7, changedTurn: 7,
+        createdAt: today, doneWhen: '今天做完',
+      },
+      {
+        id: 'P-3', title: '今天完成的条目', status: 'done', createdTurn: 7, changedTurn: 7, closedTurn: 7,
+        createdAt: today, doneWhen: '今天条件', check: '今天核验',
+      },
     ],
   };
 }
 
+function groupButtons(tree) {
+  return buttons(tree).filter(button => button.props.className === 'dshpl-group-toggle');
+}
+
+function itemButtons(tree) {
+  return buttons(tree).filter(button => button.props.className === 'dshpl-item-toggle');
+}
+
+function ledgerButton(tree) {
+  return buttons(tree).find(button => button.props.className === 'dshpl-ledger-toggle');
+}
+
 test('client contributes one static section to the native Session panel', () => {
   const client = createClient(memoryStorage());
-  assert.equal(client.definition.id, 'plan-ledger');
   assert.equal(client.definition.order, 150);
   assert.equal(client.definition.label(), '计划账本');
-  assert.equal(typeof client.PlanSection, 'function');
   assert.ok(client.effectLabels.includes('plan-ledger: locale'));
-  client.cleanup();
 });
 
-test('the section is compact, read-only and renders summary, statuses and fade states', () => {
+test('default fold: old date groups and old items collapse, active work stays open', () => {
   const client = createClient(memoryStorage());
-  const tree = client.PlanSection({ useProjection: () => sampleBoard({}), sessionId: 'session-a' });
+  const harness = client.createHarness({
+    sessionId: 'session-a',
+    useProjection: () => sampleBoard(),
+  });
+  const tree = harness.render();
   const text = textOf(tree);
+
   assert.match(text, /1 项未完成/);
   assert.match(text, /本轮新增 2 · 本轮结项 1/);
-  assert.match(text, /todo1/);
-  assert.match(text, /todo2/);
-  assert.match(text, /已完成/);
-  assert.match(text, /未完成/);
-  assert.match(text, /完成条件.*下轮完成/);
-  assert.match(text, /结项依据.*计划出现在会话面板/);
-  // Session panel chrome supplies the title and fold control; no nested title here.
-  assert.doesNotMatch(text, /计划账本/);
-  assert.doesNotMatch(text, /仅本对话可见/);
+  assert.equal(ledgerButton(tree).props['aria-expanded'], true);
 
-  const tags = [];
-  const classes = [];
-  const styleText = [];
-  let listTabIndex;
+  const groups = groupButtons(tree);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].props['aria-expanded'], false);
+  assert.match(textOf(groups[0]), /昨天.*共 1 项/);
+  assert.equal(groups[1].props['aria-expanded'], true);
+  assert.match(textOf(groups[1]), /今天.*1 未完成 · 共 2 项/);
+
+  // Yesterday's group is folded by default, so its old item is not laid out.
+  assert.doesNotMatch(text, /昨天完成的旧条目/);
+  // Today's open item and today's just-closed item are both shown with details.
+  const openItems = itemButtons(tree);
+  assert.equal(openItems.length, 2);
+  assert.deepEqual(openItems.map(button => button.props['aria-expanded']), [true, true]);
+  assert.match(text, /今天未完成的条目/);
+  assert.match(text, /完成条件.*今天做完/);
+  assert.match(text, /今天完成的条目/);
+  assert.match(text, /结项依据.*今天核验/);
+
+  const tags = allByType(tree, 'input').length + allByType(tree, 'textarea').length
+    + allByType(tree, 'select').length + allByType(tree, 'a').length + allByType(tree, 'form').length;
+  assert.equal(tags, 0);
   nodes(tree, node => {
-    if (typeof node.type === 'string') {
-      tags.push(node.type);
-      if (node.type === 'li') {
-        classes.push(node.props.className);
-        assert.equal(node.props['aria-label'], undefined);
-      }
-      if (node.type === 'ol') listTabIndex = node.props.tabIndex;
-      if (node.type === 'style') styleText.push(node.props.children);
-      assert.equal(node.props.onClick, undefined);
-      assert.equal(node.props.contentEditable, undefined);
-    }
+    if (node && typeof node === 'object') assert.equal(node.props.contentEditable, undefined);
   });
-  for (const interactive of ['button', 'input', 'textarea', 'select', 'a', 'form']) {
-    assert.equal(tags.includes(interactive), false);
-  }
-  assert.equal(listTabIndex, 0);
-  assert.ok(classes[0].includes('dshpl-item--done'));
-  assert.ok(classes[0].includes('dshpl-item--current'));
-  assert.ok(classes[1].includes('dshpl-item--open'));
-  assert.match(styleText.join(''), /text-decoration-line: line-through/);
-  assert.doesNotMatch(styleText.join(''), /scrollbar-width/);
-  assert.match(styleText.join(''), /label-primary\) 80%, var\(--dsw-alias-bg-layer-1\)/);
-  assert.match(styleText.join(''), /label-primary\) 60%, var\(--dsw-alias-bg-layer-1\)/);
-  assert.doesNotMatch(styleText.join(''), /height: 100%/);
+});
 
-  const midTree = client.PlanSection({ useProjection: () => sampleBoard({ mid: true }), sessionId: 'session-a' });
-  const midClasses = [];
-  nodes(midTree, node => { if (node.type === 'li') midClasses.push(node.props.className); });
-  assert.ok(midClasses[0].includes('dshpl-item--mid'));
-  assert.match(textOf(midTree), /todo1/);
+test('date groups and individual items toggle and remember across remounts', () => {
+  const storage = memoryStorage();
+  const first = createClient(storage);
+  const harness = first.createHarness({
+    sessionId: 'session-a',
+    useProjection: () => sampleBoard(),
+  });
+  let tree = harness.render();
 
-  const oldTree = client.PlanSection({ useProjection: () => sampleBoard({ old: true }), sessionId: 'session-a' });
-  const oldClasses = [];
-  nodes(oldTree, node => { if (node.type === 'li') oldClasses.push(node.props.className); });
-  assert.ok(oldClasses[0].includes('dshpl-item--old'));
-  assert.match(textOf(oldTree), /todo1/);
-  client.cleanup();
+  // Expand yesterday's group: its old closed item is still folded by default.
+  tree = harness.click(tree, button => button.props.className === 'dshpl-group-toggle' && /昨天/.test(textOf(button)));
+  let groups = groupButtons(tree);
+  assert.match(textOf(groups[0]), /昨天/);
+  assert.equal(groups[0].props['aria-expanded'], true);
+  assert.match(textOf(tree), /昨天完成的旧条目/);
+  let items = itemButtons(tree);
+  assert.equal(items.length, 3);
+  const oldItem = items.find(button => /昨天完成的旧条目/.test(textOf(button)));
+  assert.equal(oldItem.props['aria-expanded'], false);
+  assert.doesNotMatch(textOf(tree), /昨天核验/, 'folded old item should hide its note');
+
+  // Expand that old item to reveal its note.
+  tree = harness.click(tree, button => button === oldItem || (button.props.className === 'dshpl-item-toggle' && /昨天完成的旧条目/.test(textOf(button))));
+  assert.match(textOf(tree), /昨天核验/);
+  const expandedOld = itemButtons(tree).find(button => /昨天完成的旧条目/.test(textOf(button)));
+  assert.equal(expandedOld.props['aria-expanded'], true);
+
+  // Collapse today's open item: its details disappear, its row remains.
+  tree = harness.click(tree, button => button.props.className === 'dshpl-item-toggle' && /今天未完成的条目/.test(textOf(button)));
+  assert.equal(itemButtons(tree).find(button => /今天未完成的条目/.test(textOf(button))).props['aria-expanded'], false);
+  assert.doesNotMatch(textOf(tree), /今天做完/);
+  assert.match(textOf(tree), /今天未完成的条目/);
+
+  // Collapse the whole ledger.
+  tree = harness.click(tree, button => button.props.className === 'dshpl-ledger-toggle');
+  assert.equal(ledgerButton(tree).props['aria-expanded'], false);
+  assert.equal(groupButtons(tree).length, 0);
+  assert.match(textOf(tree), /1 项未完成/);
+
+  const stored = JSON.parse(storage.getItem('dsh.plan-ledger.folds.v1.session-a'));
+  assert.equal(stored.ledger, true);
+  assert.equal(Object.values(stored.groups).filter(value => value === false).length, 1);
+  assert.equal(Object.values(stored.groups).filter(value => value === true).length, 0);
+  assert.equal(stored.items['P-1'], false);
+  assert.equal(stored.items['P-2'], true);
+
+  // A fresh client mount on the same conversation restores ledger, group and item folds.
+  const reopened = createClient(storage);
+  let reopenedHarness = reopened.createHarness({
+    sessionId: 'session-a',
+    useProjection: () => sampleBoard(),
+  });
+  tree = reopenedHarness.render();
+  assert.equal(ledgerButton(tree).props['aria-expanded'], false);
+  assert.equal(groupButtons(tree).length, 0);
+
+  tree = reopenedHarness.click(tree, button => button.props.className === 'dshpl-ledger-toggle');
+  assert.equal(ledgerButton(tree).props['aria-expanded'], true);
+  groups = groupButtons(tree);
+  assert.equal(groups[0].props['aria-expanded'], true);
+  assert.match(textOf(tree), /昨天核验/);
+  items = itemButtons(tree);
+  assert.equal(items.find(button => /昨天完成的旧条目/.test(textOf(button))).props['aria-expanded'], true);
+  assert.equal(items.find(button => /今天未完成的条目/.test(textOf(button))).props['aria-expanded'], false);
+
+  // Another conversation has its own fold memory and starts with defaults.
+  const other = createClient(storage);
+  const otherHarness = other.createHarness({
+    sessionId: 'session-b',
+    useProjection: () => sampleBoard(),
+  });
+  const otherTree = otherHarness.render();
+  assert.equal(ledgerButton(otherTree).props['aria-expanded'], true);
+  assert.deepEqual(groupButtons(otherTree).map(button => button.props['aria-expanded']), [false, true]);
+  assert.equal(storage.getItem('dsh.plan-ledger.folds.v1.session-b'), null);
+});
+
+test('collapsing an active group and reopening the same conversation keeps it folded', () => {
+  const storage = memoryStorage();
+  const first = createClient(storage);
+  let harness = first.createHarness({
+    sessionId: 'session-a',
+    useProjection: () => sampleBoard(),
+  });
+  let tree = harness.render();
+  tree = harness.click(tree, button => button.props.className === 'dshpl-group-toggle' && /今天/.test(textOf(button)));
+  assert.deepEqual(groupButtons(tree).map(button => button.props['aria-expanded']), [false, false]);
+  assert.doesNotMatch(textOf(tree), /今天未完成的条目/);
+  assert.match(textOf(tree), /今天.*1 未完成 · 共 2 项/);
+
+  const reopened = createClient(storage);
+  harness = reopened.createHarness({
+    sessionId: 'session-a',
+    useProjection: () => sampleBoard(),
+  });
+  tree = harness.render();
+  assert.deepEqual(groupButtons(tree).map(button => button.props['aria-expanded']), [false, false]);
 });
 
 test('the section returns null while empty or before its projection arrives', () => {
   const client = createClient(memoryStorage());
+  const harness = client.createHarness({ sessionId: 'session-a', useProjection: () => undefined });
+  assert.equal(harness.render(), null);
   const empty = { revision: 0, currentTurn: 0, counts: { open: 0, done: 0, cancelled: 0, total: 0 }, items: [] };
-  assert.equal(client.PlanSection({ useProjection: () => empty, sessionId: 'session-a' }), null);
-  assert.equal(client.PlanSection({ useProjection: () => undefined, sessionId: 'session-a' }), null);
-  client.cleanup();
+  harness.setProps({ sessionId: 'session-a', useProjection: () => empty });
+  assert.equal(harness.render(), null);
 });
 
-test('all-closed history stays present and says there are no open items', () => {
+test('closing all items keeps history folded under its dates and says there are no open items', () => {
   const client = createClient(memoryStorage());
+  const today = localDayStart(0);
   const board = {
-    revision: 2,
-    currentTurn: 7,
+    revision: 3,
+    currentTurn: 8,
     counts: { open: 0, done: 1, cancelled: 1, total: 2 },
     items: [
-      { id: 'P-1', title: 'todo1', status: 'done', createdTurn: 6, changedTurn: 6, closedTurn: 6, check: '已核验' },
-      { id: 'P-2', title: 'todo2', status: 'cancelled', createdTurn: 6, changedTurn: 7, closedTurn: 7, cancelReason: '不再需要' },
+      { id: 'P-1', title: '旧任务', status: 'done', createdTurn: 6, changedTurn: 6, closedTurn: 6, createdAt: localDayStart(1), check: '已核验' },
+      { id: 'P-2', title: '新任务', status: 'cancelled', createdTurn: 7, changedTurn: 7, closedTurn: 7, createdAt: today, cancelReason: '不再需要' },
     ],
   };
-  const tree = client.PlanSection({ useProjection: () => board, sessionId: 'session-a' });
+  const harness = client.createHarness({ sessionId: 'session-a', useProjection: () => board });
+  const tree = harness.render();
   const text = textOf(tree);
   assert.match(text, /暂无未完成项/);
-  assert.match(text, /本轮新增 0 · 本轮结项 1/);
-  assert.match(text, /todo1/);
-  assert.match(text, /todo2/);
-  assert.match(text, /已取消/);
-  assert.match(text, /取消原因.*不再需要/);
-  client.cleanup();
+  assert.match(text, /本轮暂无变化/);
+  assert.equal(groupButtons(tree).length, 2);
+  assert.deepEqual(groupButtons(tree).map(button => button.props['aria-expanded']), [false, false]);
+  assert.doesNotMatch(text, /旧任务|新任务/);
+  assert.match(textOf(groupButtons(tree)[0]), /昨天.*共 1 项/);
 });
 
 test('legacy sidebar artifacts are removed only when they contain nothing else', () => {
   const legacyOnly = {
-    bySession: {
-      a: { layout: { tabs: { t1: { id: 't1', kind: 'plan-ledger', contentId: 'sidebar://plan-ledger' } } } },
-    },
+    bySession: { a: { layout: { tabs: { t1: { id: 't1', kind: 'plan-ledger', contentId: 'sidebar://plan-ledger' } } } } },
   };
   const mixed = {
-    bySession: {
-      b: { layout: { tabs: {
-        t1: { id: 't1', kind: 'plan-ledger', contentId: 'sidebar://plan-ledger' },
-        t2: { id: 't2', kind: 'files', contentId: 'dsh-resource://file/x' },
-      } } },
-    },
+    bySession: { b: { layout: { tabs: {
+      t1: { id: 't1', kind: 'plan-ledger', contentId: 'sidebar://plan-ledger' },
+      t2: { id: 't2', kind: 'files', contentId: 'dsh-resource://file/x' },
+    } } } },
   };
   const unrelated = {
     bySession: { c: { layout: { tabs: { t3: { id: 't3', kind: 'files', contentId: 'dsh-resource://file/y' } } } } },
@@ -252,25 +490,43 @@ test('legacy sidebar artifacts are removed only when they contain nothing else',
     ['dsh.sidebar-right.v1.session-c', JSON.stringify(unrelated)],
     ['unrelated', 'stay'],
   ]);
-  const client = createClient(storage);
+  createClient(storage);
   assert.equal(storage.getItem('dsh.plan-ledger.auto-open.v1.session-a'), null);
   assert.equal(storage.getItem('dsh.sidebar-right.v1.session-a'), null);
   assert.equal(storage.getItem('dsh.sidebar-right.v1.session-b'), JSON.stringify(mixed));
   assert.equal(storage.getItem('dsh.sidebar-right.v1.session-c'), JSON.stringify(unrelated));
   assert.equal(storage.getItem('unrelated'), 'stay');
-  client.cleanup();
 });
 
-test('English copy updates through the locale subscription path', () => {
+test('English copy and fold labels follow the active locale', () => {
   const client = createClient(memoryStorage());
   client.locale.name = 'en';
   assert.equal(client.definition.label(), 'Plan ledger');
-  const tree = client.PlanSection({ useProjection: () => sampleBoard(), sessionId: 'session-a' });
+  const harness = client.createHarness({ sessionId: 'session-en', useProjection: () => sampleBoard() });
+  const tree = harness.render();
   const text = textOf(tree);
   assert.match(text, /1 open/);
   assert.match(text, /2 added · 1 closed this turn/);
+  assert.match(text, /Yesterday/);
+  assert.match(text, /Today/);
   assert.match(text, /Done/);
-  assert.match(text, /New this turn/);
+  assert.match(text, /Open/);
   assert.match(text, /Done when/);
-  client.cleanup();
+  assert.equal(ledgerButton(tree).props.title, 'Collapse plan ledger');
+  const firstItem = itemButtons(tree)[0];
+  assert.equal(firstItem.props.title, 'Hide item details');
+});
+
+test('CSS keeps the strike-through and accessible fade floor without taking over scrolling', () => {
+  const client = createClient(memoryStorage());
+  const harness = client.createHarness({ sessionId: 'session-css', useProjection: () => sampleBoard() });
+  const tree = harness.render();
+  const styleText = allByType(tree, 'style').map(node => textOf(node)).join('\n');
+  assert.match(styleText, /text-decoration-line: line-through/);
+  assert.match(styleText, /label-primary\) 80%, var\(--dsw-alias-bg-layer-1\)/);
+  assert.match(styleText, /label-primary\) 60%, var\(--dsw-alias-bg-layer-1\)/);
+  assert.doesNotMatch(styleText, /scrollbar-width|overflow-y:\s*auto/);
+  const done = allByType(tree, 'li').find(node => node.props['data-item-id'] === 'P-3');
+  assert.ok(done.props.className.includes('dshpl-item--done'));
+  assert.ok(done.props.className.includes('dshpl-item--current'));
 });

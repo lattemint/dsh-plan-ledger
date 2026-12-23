@@ -209,3 +209,50 @@ test('the injected-context marker changes internal state without changing the wi
   });
   assert.equal(repeated, state);
 });
+
+test('accepted results stamp new items with event time and preserve createdAt across later revisions', () => {
+  let state = initialPlanState();
+  state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
+  const added = reduce(state, { action: 'add', items: [{ title: '昨天写的' }, { title: '也写在昨天' }] });
+  state = foldPlanState(state, {
+    type: 'tool/result',
+    time: 1_700_000_000_000,
+    data: { turn: 1, message: { isError: false }, meta: { kind: META_KIND, ...resultMeta(added.board) } },
+  });
+  assert.deepEqual(state.board.items.map(item => item.createdAt), [1_700_000_000_000, 1_700_000_000_000]);
+  assert.equal(isPlanState(state), true);
+
+  // A historical revision may omit createdAt; existing items must keep their first-seen time.
+  const legacyRevision = {
+    kind: META_KIND,
+    revision: 2,
+    items: [
+      { ...state.board.items[0], status: 'done', changedTurn: 2, closedTurn: 2, check: '稍后核验', createdAt: undefined },
+      { ...state.board.items[1], createdAt: undefined },
+    ],
+  };
+  delete legacyRevision.items[0].createdAt;
+  delete legacyRevision.items[1].createdAt;
+  state = foldPlanState(state, {
+    type: 'tool/result',
+    time: 1_700_000_100_000,
+    data: { turn: 2, message: { isError: false }, meta: legacyRevision },
+  });
+  assert.deepEqual(state.board.items.map(item => item.createdAt), [1_700_000_000_000, 1_700_000_000_000]);
+
+  const addedLater = reduce(state, { action: 'add', items: [{ title: '今天写的' }] });
+  state = foldPlanState(state, {
+    type: 'tool/result',
+    time: 1_700_000_200_000,
+    data: { turn: 3, message: { isError: false }, meta: { kind: META_KIND, ...resultMeta(addedLater.board) } },
+  });
+  assert.deepEqual(state.board.items.map(item => item.createdAt), [1_700_000_000_000, 1_700_000_000_000, 1_700_000_200_000]);
+  assert.equal(state.board.items[2].title, '今天写的');
+
+  // Timestamps are part of the persisted item shape and must be valid non-negative integers.
+  assert.equal(isPlanBoard({
+    ...state.board,
+    items: [{ ...state.board.items[0], createdAt: 'yesterday' }],
+    counts: { open: 0, done: 1, cancelled: 0, total: 1 },
+  }), false);
+});

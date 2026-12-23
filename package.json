@@ -1,9 +1,9 @@
 {
   "name": "dsh-plan-ledger",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "每个对话专属的长期计划账本：助手写入，展示在原生会话面板（环境、子智能体所在面板）的「计划账本」分区，完成或取消的条目保留并逐轮淡化。",
+  "description": "每个对话专属的长期计划账本：助手写入，展示在原生会话面板（环境、子智能体所在面板）的「计划账本」分区，按日期分组，支持整本、日期分组和条目折叠，完成或取消的条目保留并逐轮淡化。",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",

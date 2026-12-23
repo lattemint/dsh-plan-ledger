@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
     const PROJECTION = 'planLedger';
     const LOCALE_NS = 'planLedger';
     const SECTION_ID = 'plan-ledger';
+    const FOLD_STORAGE_PREFIX = 'dsh.plan-ledger.folds.v1.';
     const LEGACY_AUTO_OPEN_PREFIX = 'dsh.plan-ledger.auto-open.v1.';
     const LEGACY_SIDEBAR_PREFIX = 'dsh.sidebar-right.v1.';
 
@@ -24,6 +25,15 @@ window.__ModuleLoader__.load({
       'detail.criterion': '完成条件',
       'detail.check': '结项依据',
       'detail.reason': '取消原因',
+      'group.today': '今天',
+      'group.yesterday': '昨天',
+      'group.unknown': '更早',
+      'group.summaryOpen': '{open} 未完成 · 共 {total} 项',
+      'group.summaryClosed': '共 {total} 项',
+      'fold.collapseLedger': '收起计划账本',
+      'fold.expandLedger': '展开计划账本',
+      'fold.collapseItem': '收起条目详情',
+      'fold.expandItem': '展开条目详情',
     };
 
     const en = {
@@ -40,61 +50,134 @@ window.__ModuleLoader__.load({
       'detail.criterion': 'Done when',
       'detail.check': 'Verified',
       'detail.reason': 'Cancelled because',
+      'group.today': 'Today',
+      'group.yesterday': 'Yesterday',
+      'group.unknown': 'Earlier',
+      'group.summaryOpen': '{open} open · {total} total',
+      'group.summaryClosed': '{total} items',
+      'fold.collapseLedger': 'Collapse plan ledger',
+      'fold.expandLedger': 'Expand plan ledger',
+      'fold.collapseItem': 'Hide item details',
+      'fold.expandItem': 'Show item details',
     };
 
-    // The Session panel already provides the section title, fold button, drag
-    // handle, surface, elevation and outer scrolling. This body is intentionally
-    // quiet and compact so it sits beside Environment and live activities.
+    // The Session panel supplies the section title, drag handle, surface,
+    // elevation and outer scrolling. This body adds only its own content folds:
+    // a persistent ledger fold, date-group folds, and per-item detail folds.
     const CSS = `
 .dshpl-section {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 2px 6px 4px;
+  gap: 2px;
+  padding: 2px 6px 6px;
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
   font-size: 13px;
   line-height: 1.5;
 }
 .dshpl-section *, .dshpl-section *::before, .dshpl-section *::after { box-sizing: border-box; }
+.dshpl-ledger-toggle,
+.dshpl-group-toggle,
+.dshpl-item-toggle {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.dshpl-ledger-toggle:focus-visible,
+.dshpl-group-toggle:focus-visible,
+.dshpl-item-toggle:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -2px;
+}
+.dshpl-chevron {
+  flex: none;
+  color: var(--dshpl-note, var(--dsw-alias-label-secondary));
+}
+.dshpl-chevron--open { transform: rotate(90deg); }
+.dshpl-ledger-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 4px 4px;
+  border-radius: 4px;
+}
+.dshpl-ledger-toggle:hover,
+.dshpl-group-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshpl-ledger-toggle .dshpl-chevron { margin-top: 3px; }
 .dshpl-summary {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px 8px;
-  margin: 0;
-  padding: 0 0 2px;
+  min-width: 0;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
-  line-height: 17px;
+  line-height: 18px;
   font-variant-numeric: tabular-nums;
 }
 .dshpl-summary-count { font-weight: 500; }
 .dshpl-summary-count--open { color: var(--dsw-alias-label-primary); }
 .dshpl-summary-delta { color: var(--dsw-alias-label-secondary); }
-.dshpl-list {
+.dshpl-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 0 2px;
+}
+.dshpl-group {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+.dshpl-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.dshpl-group-toggle .dshpl-chevron { width: 12px; height: 12px; }
+.dshpl-group-label {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.dshpl-group-count {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dshpl-group-items {
+  display: flex;
+  flex-direction: column;
   margin: 0;
   padding: 0;
   list-style: none;
-  border-radius: 4px;
-}
-.dshpl-list:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
-  outline-offset: 2px;
 }
 .dshpl-item {
   --dshpl-ink: var(--dsw-alias-label-primary);
   --dshpl-note: var(--dsw-alias-label-secondary);
-  position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
+  flex-direction: column;
   margin: 0;
-  padding: 4px 0;
-  border-radius: 4px;
+  padding: 3px 0;
   color: var(--dshpl-ink);
 }
 .dshpl-item--closed.dshpl-item--mid {
@@ -105,6 +188,13 @@ window.__ModuleLoader__.load({
   --dshpl-ink: color-mix(in srgb, var(--dsw-alias-label-primary) 60%, var(--dsw-alias-bg-layer-1));
   --dshpl-note: color-mix(in srgb, var(--dsw-alias-label-secondary) 90%, var(--dsw-alias-bg-layer-1));
 }
+.dshpl-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 4px;
+}
 .dshpl-status {
   display: grid;
   place-items: center;
@@ -114,11 +204,18 @@ window.__ModuleLoader__.load({
   margin-top: 2px;
   color: var(--dshpl-ink);
 }
-.dshpl-body {
+.dshpl-item-toggle {
+  display: flex;
   flex: 1 1 auto;
+  align-items: flex-start;
+  gap: 6px;
   min-width: 0;
+  padding: 0;
+  border-radius: 3px;
 }
 .dshpl-title {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   color: var(--dshpl-ink);
   font-size: 13px;
@@ -134,12 +231,27 @@ window.__ModuleLoader__.load({
   text-decoration-skip-ink: none;
   text-decoration-color: currentColor;
 }
+.dshpl-item-tail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-top: 2px;
+  color: var(--dshpl-note);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.dshpl-item-state { color: var(--dshpl-note); font-weight: 500; }
+.dshpl-item--open .dshpl-item-state { color: var(--dshpl-ink); }
+.dshpl-item-details {
+  margin: 2px 4px 0 28px;
+}
 .dshpl-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px 6px;
-  margin-top: 1px;
   color: var(--dshpl-note);
   font-size: 11px;
   line-height: 16px;
@@ -148,16 +260,6 @@ window.__ModuleLoader__.load({
 .dshpl-id {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   letter-spacing: .02em;
-}
-.dshpl-state {
-  color: var(--dshpl-ink);
-  font-weight: 500;
-}
-.dshpl-state::before {
-  margin-right: 6px;
-  color: var(--dshpl-note);
-  font-weight: 400;
-  content: '·';
 }
 .dshpl-new {
   color: var(--dsw-alias-brand-primary);
@@ -181,9 +283,12 @@ window.__ModuleLoader__.load({
   color: var(--dshpl-ink);
   font-weight: 500;
 }
+@media (prefers-reduced-motion: reduce) {
+  .dshpl-chevron { transition: none; }
+}
 `;
 
-    function iconBase(size, children) {
+    function iconBase(size, children, extra) {
       return h('svg', {
         viewBox: '0 0 16 16',
         width: size,
@@ -191,7 +296,18 @@ window.__ModuleLoader__.load({
         fill: 'none',
         'aria-hidden': 'true',
         focusable: 'false',
+        ...extra,
       }, children);
+    }
+
+    function Chevron({ open }) {
+      return iconBase(12, h('path', {
+        d: 'm6 3.5 4.5 4.5L6 12.5',
+        stroke: 'currentColor',
+        strokeWidth: 1.55,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      }), { className: `dshpl-chevron${open ? ' dshpl-chevron--open' : ''}` });
     }
 
     function StatusIcon({ status }) {
@@ -236,10 +352,114 @@ window.__ModuleLoader__.load({
       return 'old';
     }
 
-    function PlanItem({ item, currentTurn, t }) {
+    function pad2(value) {
+      return String(value).padStart(2, '0');
+    }
+
+    function localDateKey(timestamp) {
+      const date = new Date(timestamp);
+      return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+    }
+
+    function groupKeyOf(item) {
+      return typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
+        ? localDateKey(item.createdAt)
+        : 'unknown';
+    }
+
+    function dateLabel(key, t) {
+      if (key === 'unknown') return t('group.unknown');
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      if (key === localDateKey(today.getTime())) return t('group.today');
+      if (key === localDateKey(yesterday.getTime())) return t('group.yesterday');
+      const [year, month, day] = key.split('-').map(Number);
+      const date = new Date(year, month - 1, day);
+      const sameYear = year === now.getFullYear();
+      if (t('group.today') === zh['group.today']) {
+        return sameYear ? `${month}月${day}日` : `${year}年${month}月${day}日`;
+      }
+      return new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        ...(sameYear ? {} : { year: 'numeric' }),
+      }).format(date);
+    }
+
+    function groupItems(items) {
+      const groups = [];
+      const byKey = new Map();
+      for (const item of items) {
+        const key = groupKeyOf(item);
+        let group = byKey.get(key);
+        if (!group) {
+          group = { key, items: [] };
+          byKey.set(key, group);
+          groups.push(group);
+        }
+        group.items.push(item);
+      }
+      return groups;
+    }
+
+    function defaultGroupCollapsed(group, currentTurn) {
+      return group.items.every(item =>
+        item.status !== 'open' && item.createdTurn !== currentTurn && item.changedTurn !== currentTurn,
+      );
+    }
+
+    function defaultItemCollapsed(item, currentTurn) {
+      return item.status !== 'open' && item.createdTurn !== currentTurn && item.changedTurn !== currentTurn;
+    }
+
+    function emptyFoldState() {
+      return { ledger: false, groups: {}, items: {} };
+    }
+
+    function normalizeFoldState(raw) {
+      const next = emptyFoldState();
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return next;
+      next.ledger = raw.ledger === true;
+      if (raw.groups && typeof raw.groups === 'object' && !Array.isArray(raw.groups)) {
+        for (const [key, value] of Object.entries(raw.groups)) {
+          if (typeof value === 'boolean') next.groups[key] = value;
+        }
+      }
+      if (raw.items && typeof raw.items === 'object' && !Array.isArray(raw.items)) {
+        for (const [key, value] of Object.entries(raw.items)) {
+          if (typeof value === 'boolean') next.items[key] = value;
+        }
+      }
+      return next;
+    }
+
+    function readFoldState(sessionId) {
+      try {
+        const raw = window.localStorage.getItem(`${FOLD_STORAGE_PREFIX}${sessionId}`);
+        return raw ? normalizeFoldState(JSON.parse(raw)) : emptyFoldState();
+      } catch {
+        return emptyFoldState();
+      }
+    }
+
+    function writeFoldState(sessionId, state) {
+      try {
+        window.localStorage.setItem(`${FOLD_STORAGE_PREFIX}${sessionId}`, JSON.stringify(state));
+      } catch {
+        // Folding still works for this mount when storage is unavailable.
+      }
+    }
+
+    function sameBoolean(map, key, fallback) {
+      return typeof map[key] === 'boolean' ? map[key] : fallback;
+    }
+
+    function PlanItem({ item, currentTurn, t, collapsed, onToggle, domBase }) {
       const tier = fadeTier(item, currentTurn);
       const closed = item.status !== 'open';
       const statusText = t(`status.${item.status}`);
+      const detailsId = `${domBase}-item-${item.id}`;
       let detail = null;
       if (item.status === 'open' && item.doneWhen) {
         detail = h('p', { className: 'dshpl-detail' },
@@ -259,13 +479,28 @@ window.__ModuleLoader__.load({
       }
       return h('li', {
         className: `dshpl-item dshpl-item--${item.status} dshpl-item--${closed ? 'closed' : 'open'} dshpl-item--${tier}`,
+        'data-item-id': item.id,
       },
-        h('span', { className: 'dshpl-status', 'aria-hidden': 'true' }, h(StatusIcon, { status: item.status })),
-        h('div', { className: 'dshpl-body' },
-          h('p', { className: 'dshpl-title' }, item.title),
+        h('div', { className: 'dshpl-item-row' },
+          h('span', { className: 'dshpl-status', 'aria-hidden': 'true' }, h(StatusIcon, { status: item.status })),
+          h('button', {
+            type: 'button',
+            className: 'dshpl-item-toggle',
+            'aria-expanded': !collapsed,
+            'aria-controls': detailsId,
+            title: collapsed ? t('fold.expandItem') : t('fold.collapseItem'),
+            onClick: onToggle,
+          },
+            h('span', { className: 'dshpl-title' }, item.title),
+            h('span', { className: 'dshpl-item-tail' },
+              h('span', { className: 'dshpl-item-state' }, statusText),
+              h(Chevron, { open: !collapsed }),
+            ),
+          ),
+        ),
+        collapsed ? null : h('div', { className: 'dshpl-item-details', id: detailsId },
           h('div', { className: 'dshpl-meta' },
             h('span', { className: 'dshpl-id' }, item.id),
-            h('span', { className: 'dshpl-state' }, statusText),
             item.createdTurn === currentTurn ? h('span', { className: 'dshpl-new' }, t('item.new')) : null,
           ),
           detail,
@@ -273,10 +508,12 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function PlanSectionBody({ board, t }) {
+    function PlanSectionBody({ board, t, sessionId }) {
       const items = board.items;
       const counts = board.counts;
       const currentTurn = board.currentTurn;
+      const [fold, setFold] = React.useState(() => readFoldState(sessionId));
+      const domBase = `dshpl-${String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       const added = items.filter(item => item.createdTurn === currentTurn).length;
       const closed = items.filter(item => item.closedTurn === currentTurn).length;
       const summary = added === 0 && closed === 0
@@ -285,18 +522,101 @@ window.__ModuleLoader__.load({
       const countText = counts.open === 0
         ? t('summary.clear')
         : format(t, 'summary.open', { n: counts.open });
+      const groups = groupItems(items);
+      const ledgerCollapsed = fold.ledger === true;
+
+      function updateFold(recipe) {
+        setFold(previous => {
+          const next = recipe(previous);
+          writeFoldState(sessionId, next);
+          return next;
+        });
+      }
+
+      function toggleLedger() {
+        updateFold(previous => ({ ...previous, ledger: !previous.ledger }));
+      }
+
+      function toggleGroup(group, fallback) {
+        updateFold(previous => ({
+          ...previous,
+          groups: {
+            ...previous.groups,
+            [group.key]: !sameBoolean(previous.groups, group.key, fallback),
+          },
+        }));
+      }
+
+      function toggleItem(item, fallback) {
+        updateFold(previous => ({
+          ...previous,
+          items: {
+            ...previous.items,
+            [item.id]: !sameBoolean(previous.items, item.id, fallback),
+          },
+        }));
+      }
 
       return h('div', { className: 'dshpl-section' },
         h('style', null, CSS),
-        h('p', { className: 'dshpl-summary' },
-          h('span', { className: `dshpl-summary-count${counts.open > 0 ? ' dshpl-summary-count--open' : ''}` }, countText),
-          h('span', { className: 'dshpl-summary-delta' }, summary),
+        h('button', {
+          type: 'button',
+          className: 'dshpl-ledger-toggle',
+          'aria-expanded': !ledgerCollapsed,
+          'aria-controls': `${domBase}-body`,
+          title: ledgerCollapsed ? t('fold.expandLedger') : t('fold.collapseLedger'),
+          onClick: toggleLedger,
+        },
+          h(Chevron, { open: !ledgerCollapsed }),
+          h('span', { className: 'dshpl-summary' },
+            h('span', { className: `dshpl-summary-count${counts.open > 0 ? ' dshpl-summary-count--open' : ''}` }, countText),
+            h('span', { className: 'dshpl-summary-delta' }, summary),
+          ),
         ),
-        h('ol', {
-          className: 'dshpl-list',
-          'aria-label': t('list.aria'),
-          tabIndex: 0,
-        }, items.map(item => h(PlanItem, { key: item.id, item, currentTurn, t }))),
+        ledgerCollapsed ? null : h('div', { className: 'dshpl-groups', id: `${domBase}-body` },
+          groups.map(group => {
+            const fallback = defaultGroupCollapsed(group, currentTurn);
+            const groupCollapsed = sameBoolean(fold.groups, group.key, fallback);
+            const label = dateLabel(group.key, t);
+            const openCount = group.items.filter(item => item.status === 'open').length;
+            const groupSummary = openCount > 0
+              ? format(t, 'group.summaryOpen', { open: openCount, total: group.items.length })
+              : format(t, 'group.summaryClosed', { total: group.items.length });
+            const groupButtonId = `${domBase}-group-${group.key}`;
+            const groupListId = `${domBase}-group-list-${group.key}`;
+            return h('div', { className: 'dshpl-group', key: group.key, 'data-group-key': group.key },
+              h('button', {
+                type: 'button',
+                className: 'dshpl-group-toggle',
+                id: groupButtonId,
+                'aria-expanded': !groupCollapsed,
+                'aria-controls': groupListId,
+                onClick: () => toggleGroup(group, fallback),
+              },
+                h(Chevron, { open: !groupCollapsed }),
+                h('span', { className: 'dshpl-group-label' }, label),
+                h('span', { className: 'dshpl-group-count' }, groupSummary),
+              ),
+              groupCollapsed ? null : h('ol', {
+                className: 'dshpl-group-items',
+                id: groupListId,
+                'aria-labelledby': groupButtonId,
+              }, group.items.map(item => {
+                const itemFallback = defaultItemCollapsed(item, currentTurn);
+                const itemCollapsed = sameBoolean(fold.items, item.id, itemFallback);
+                return h(PlanItem, {
+                  key: item.id,
+                  item,
+                  currentTurn,
+                  t,
+                  collapsed: itemCollapsed,
+                  onToggle: () => toggleItem(item, itemFallback),
+                  domBase,
+                });
+              })),
+            );
+          }),
+        ),
       );
     }
 
@@ -347,7 +667,8 @@ window.__ModuleLoader__.load({
           useLocaleRefresh();
           const board = props.useProjection(PROJECTION);
           if (!board || !Array.isArray(board.items) || board.items.length === 0) return null;
-          return h(PlanSectionBody, { board, t });
+          const sessionId = props.sessionId || 'session';
+          return h(PlanSectionBody, { key: sessionId, board, t, sessionId });
         }
 
         ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({

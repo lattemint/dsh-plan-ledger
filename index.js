@@ -114,7 +114,7 @@ function makeTool(stateHandle) {
 export async function apply(ctx) {
   const stateHandle = await ctx.sessionProjections.register({
     key: 'planLedger',
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: planStateSchema,
     init: () => initialPlanState(),
     apply: (state, event) => foldPlanState(state, event),
