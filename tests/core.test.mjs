@@ -136,6 +136,25 @@ test('there is no delete or whole-list replace action', () => {
   assert.equal(state.board.items.length, 2);
 });
 
+test('title duplicate detection is case-insensitive within one add batch and across revisions', () => {
+  let state = initialPlanState();
+  state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
+  let next = reduce(state, { action: 'add', items: [{ title: 'todo1' }, { title: 'todo2' }] });
+  state = applyResult(state, next.board);
+
+  assert.throws(
+    () => reduce(state, { action: 'add', items: [{ title: 'Same' }, { title: 'same' }] }),
+    /already has the title/,
+  );
+  assert.throws(
+    () => reduce(state, { action: 'revise', id: 'P-2', title: 'TODO1' }),
+    /already has the title/,
+  );
+  next = reduce(state, { action: 'revise', id: 'P-1', title: 'TODO1' });
+  assert.equal(next.board.items[0].title, 'TODO1');
+  assert.equal(state.board.items.length, 2);
+});
+
 test('completion and cancellation require a written check or reason', () => {
   let state = initialPlanState();
   state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
@@ -222,7 +241,10 @@ test('progress and nextStep are open-item working memory and can be revised or c
   state = applyResult(state, next.board);
   assert.equal(state.board.items[0].progress, '已完成调研');
   assert.equal(state.board.items[0].nextStep, '整理提纲');
-  assert.match(describeBoard(state.board, { action: 'add' }), /进展：已完成调研；下一步：整理提纲/);
+  assert.match(
+    describeBoard(state.board, { action: 'add', items: [{ title: '长任务' }] }),
+    /进展：已完成调研；下一步：整理提纲/,
+  );
   assert.equal(
     openItemDetailText({ doneWhen: '先做。', progress: '进行中；', nextStep: '继续。' }),
     '完成条件：先做；进展：进行中；下一步：继续。',
@@ -262,6 +284,149 @@ test('progress and nextStep are open-item working memory and can be revised or c
   assert.equal(isPlanBoard({
     ...state.board,
     items: [{ ...state.board.items[0], progress: '不应出现在结项上' }],
+  }), false);
+});
+
+test('change results echo only affected items while read returns the full ledger', () => {
+  let state = initialPlanState();
+  state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
+  let next = reduce(state, { action: 'add', items: [{ title: 'alpha' }, { title: 'beta' }] });
+  state = applyResult(state, next.board);
+
+  next = reduce(state, { action: 'complete', id: 'P-1', check: '核验一号' });
+  state = applyResult(state, next.board);
+  let text = describeBoard(state.board, { action: 'complete', id: 'P-1' });
+  assert.equal(text.split('\n').length, 2);
+  assert.match(text, /P-1 alpha/);
+  assert.doesNotMatch(text, /P-2/);
+
+  next = reduce(state, { action: 'revise', id: 'P-2', progress: '进行中' });
+  state = applyResult(state, next.board);
+  text = describeBoard(state.board, { action: 'revise', id: 'P-2' });
+  assert.equal(text.split('\n').length, 2);
+  assert.match(text, /P-2 beta/);
+  assert.match(text, /进展：进行中/);
+  assert.doesNotMatch(text, /P-1/);
+
+  next = reduce(state, { action: 'cancel', id: 'P-2', reason: '改方向' });
+  state = applyResult(state, next.board);
+  text = describeBoard(state.board, { action: 'cancel', id: 'P-2' });
+  assert.equal(text.split('\n').length, 2);
+  assert.match(text, /取消原因：改方向/);
+  assert.doesNotMatch(text, /P-1/);
+
+  next = reduce(state, { action: 'reopen', id: 'P-1' });
+  state = applyResult(state, next.board);
+  text = describeBoard(state.board, { action: 'reopen', id: 'P-1' });
+  assert.equal(text.split('\n').length, 2);
+  assert.match(text, /P-1 alpha/);
+  assert.doesNotMatch(text, /P-2/);
+
+  next = reduce(state, { action: 'add', items: [{ title: 'gamma' }] });
+  state = applyResult(state, next.board);
+  text = describeBoard(state.board, { action: 'add', items: [{ title: 'gamma' }] });
+  assert.equal(text.split('\n').length, 2);
+  assert.match(text, /P-3 gamma/);
+  assert.doesNotMatch(text, /P-1|P-2/);
+
+  next = reduce(state, { action: 'revise', id: ' P-1 ', progress: '带空格的 id' });
+  state = applyResult(state, next.board);
+  text = describeBoard(state.board, { action: 'revise', id: ' P-1 ' });
+  assert.equal(text.split('\n').length, 2);
+  assert.match(text, /P-1 alpha/);
+  assert.match(text, /进展：带空格的 id/);
+
+  text = describeBoard(state.board, { action: 'read' });
+  assert.equal(text.split('\n').length, 4);
+  assert.match(text, /P-1 alpha[\s\S]*P-2 beta[\s\S]*P-3 gamma/);
+});
+
+test('mutation output stays bounded as closed history grows', () => {
+  function boardWithOpenFirst(total) {
+    let board = { ...initialPlanState().board, currentTurn: 1 };
+    let nextId = 1;
+    for (let start = 0; start < total; start += 20) {
+      const count = Math.min(20, total - start);
+      const items = Array.from({ length: count }, (_, offset) => ({
+        title: `历史任务 ${start + offset + 1}`,
+        doneWhen: '有明确核验结果',
+      }));
+      let next = reducePlan(board, nextId, { action: 'add', items }, 1);
+      board = next.board;
+      nextId = next.nextId;
+      for (let offset = 0; offset < count; offset += 1) {
+        const id = `P-${start + offset + 1}`;
+        if (id === 'P-1') continue;
+        next = reducePlan(board, nextId, { action: 'complete', id, check: '已逐项核验并记录依据。' }, 1);
+        board = next.board;
+      }
+    }
+    return { board, nextId };
+  }
+
+  const smallBase = boardWithOpenFirst(10);
+  const largeBase = boardWithOpenFirst(100);
+  const args = { action: 'revise', id: 'P-1', progress: '更新后的进展' };
+  const small = reducePlan(smallBase.board, smallBase.nextId, args, 1).board;
+  const large = reducePlan(largeBase.board, largeBase.nextId, args, 1).board;
+  const smallText = describeBoard(small, args);
+  const largeText = describeBoard(large, args);
+  assert.equal(largeText.split('\n').length, 2);
+  assert.match(largeText, /P-1 历史任务 1/);
+  assert.match(largeText, /进展：更新后的进展/);
+  assert.doesNotMatch(largeText, /历史任务 2/);
+  assert.ok(largeText.length <= smallText.length + 10);
+
+  const readText = describeBoard(large, { action: 'read' });
+  assert.equal(readText.split('\n').length, 101);
+  assert.match(readText, /历史任务 100/);
+});
+
+test('duplicate item ids are rejected by validation and log replay', () => {
+  let state = initialPlanState();
+  state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
+  let next = reduce(state, { action: 'add', items: [{ title: '甲' }, { title: '乙' }] });
+  state = applyResult(state, next.board);
+  const [first, second] = state.board.items;
+  const duplicated = [first, { ...second, id: first.id }];
+  assert.equal(isPlanBoard({ ...state.board, items: duplicated }), false);
+  assert.equal(isPlanState({ ...state, board: { ...state.board, items: duplicated } }), false);
+
+  const before = state;
+  state = foldPlanState(state, {
+    type: 'tool/result',
+    data: {
+      turn: 2,
+      message: { isError: false },
+      meta: { kind: META_KIND, revision: state.board.revision + 1, items: duplicated },
+    },
+  });
+  assert.equal(state, before);
+});
+
+test('optional text fields must be non-empty when present', () => {
+  let state = initialPlanState();
+  state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
+  let next = reduce(state, { action: 'add', items: [{ title: '甲' }, { title: '乙' }] });
+  state = applyResult(state, next.board);
+  const open = state.board.items[0];
+  assert.equal(isPlanBoard({
+    ...state.board,
+    items: [{ ...open, doneWhen: '' }, state.board.items[1]],
+  }), false);
+
+  next = reduce(state, { action: 'complete', id: 'P-1', check: '已核验' });
+  state = applyResult(state, next.board);
+  assert.equal(isPlanBoard({
+    ...state.board,
+    items: [{ ...state.board.items[0], check: '' }, state.board.items[1]],
+  }), false);
+
+  next = reduce(state, { action: 'cancel', id: 'P-2', reason: '改方向' });
+  state = applyResult(state, next.board);
+  assert.equal(isPlanBoard({
+    ...state.board,
+    items: [state.board.items[0], { ...state.board.items[1], cancelReason: '' }],
   }), false);
 });
 

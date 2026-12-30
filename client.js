@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
     const FOLD_STORAGE_PREFIX = 'dsh.plan-ledger.folds.v1.';
     const LEGACY_AUTO_OPEN_PREFIX = 'dsh.plan-ledger.auto-open.v1.';
     const LEGACY_SIDEBAR_PREFIX = 'dsh.sidebar-right.v1.';
+    const LEGACY_CLEANUP_MARKER = 'dsh.plan-ledger.legacy-cleaned.v1';
 
     const zh = {
       'section.title': '计划账本',
@@ -349,6 +350,7 @@ window.__ModuleLoader__.load({
     }
 
     function fadeTier(item, currentTurn) {
+      // Keep in sync with fadeTier in lib/core.js; the client bundle cannot import it.
       if (item.status === 'open') return 'open';
       const delta = currentTurn - (item.closedTurn ?? currentTurn);
       if (delta <= 0) return 'current';
@@ -371,7 +373,21 @@ window.__ModuleLoader__.load({
         : 'unknown';
     }
 
-    function dateLabel(key, t) {
+    const DATE_FORMATS = {};
+
+    function englishDateFormatter(includeYear) {
+      const key = includeYear ? 'year' : 'short';
+      if (!DATE_FORMATS[key]) {
+        DATE_FORMATS[key] = new Intl.DateTimeFormat('en-US', {
+          month: 'short',
+          day: 'numeric',
+          ...(includeYear ? { year: 'numeric' } : {}),
+        });
+      }
+      return DATE_FORMATS[key];
+    }
+
+    function dateLabel(key, t, locale) {
       if (key === 'unknown') return t('group.unknown');
       const now = new Date();
       const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -381,14 +397,10 @@ window.__ModuleLoader__.load({
       const [year, month, day] = key.split('-').map(Number);
       const date = new Date(year, month - 1, day);
       const sameYear = year === now.getFullYear();
-      if (t('group.today') === zh['group.today']) {
+      if (String(locale).toLowerCase().startsWith('zh')) {
         return sameYear ? `${month}月${day}日` : `${year}年${month}月${day}日`;
       }
-      return new Intl.DateTimeFormat('en-US', {
-        month: 'short',
-        day: 'numeric',
-        ...(sameYear ? {} : { year: 'numeric' }),
-      }).format(date);
+      return englishDateFormatter(!sameYear).format(date);
     }
 
     function groupItems(items) {
@@ -459,7 +471,9 @@ window.__ModuleLoader__.load({
       return typeof map[key] === 'boolean' ? map[key] : fallback;
     }
 
-    function PlanItem({ item, currentTurn, t, collapsed, onToggle, domBase }) {
+    const PlanItem = React.memo(function PlanItem({
+      item, currentTurn, t, collapsed, fallback, onToggle, domBase,
+    }) {
       const tier = fadeTier(item, currentTurn);
       const closed = item.status !== 'open';
       const statusText = t(`status.${item.status}`);
@@ -492,7 +506,7 @@ window.__ModuleLoader__.load({
             'aria-expanded': !collapsed,
             'aria-controls': detailsId,
             title: collapsed ? t('fold.expandItem') : t('fold.collapseItem'),
-            onClick: onToggle,
+            onClick: () => onToggle(item.id, fallback),
           },
             h('span', { className: 'dshpl-title' }, item.title),
             h('span', { className: 'dshpl-item-tail' },
@@ -515,56 +529,68 @@ window.__ModuleLoader__.load({
           )),
         ),
       );
-    }
+    });
 
-    function PlanSectionBody({ board, t, sessionId }) {
+    function PlanSectionBody({ board, t, sessionId, locale }) {
       const items = board.items;
       const counts = board.counts;
       const currentTurn = board.currentTurn;
       const [fold, setFold] = React.useState(() => readFoldState(sessionId));
+      const foldRef = React.useRef(fold);
       const domBase = `dshpl-${String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-      const added = items.filter(item => item.createdTurn === currentTurn).length;
-      const closed = items.filter(item => item.closedTurn === currentTurn).length;
+      const derived = React.useMemo(() => {
+        let added = 0;
+        let closed = 0;
+        for (const item of items) {
+          if (item.createdTurn === currentTurn) added += 1;
+          if (item.closedTurn === currentTurn) closed += 1;
+        }
+        const groups = groupItems(items).map(group => ({
+          ...group,
+          fallback: defaultGroupCollapsed(group, currentTurn),
+          openCount: group.items.filter(item => item.status === 'open').length,
+        }));
+        return { added, closed, groups };
+      }, [items, currentTurn]);
+      const { added, closed, groups } = derived;
       const summary = added === 0 && closed === 0
         ? t('summary.none')
         : format(t, 'summary.changes', { added, closed });
       const countText = counts.open === 0
         ? t('summary.clear')
         : format(t, 'summary.open', { n: counts.open });
-      const groups = groupItems(items);
       const ledgerCollapsed = fold.ledger === true;
 
-      function updateFold(recipe) {
-        setFold(previous => {
-          const next = recipe(previous);
-          writeFoldState(sessionId, next);
-          return next;
-        });
-      }
+      const updateFold = React.useCallback(recipe => {
+        const next = recipe(foldRef.current);
+        foldRef.current = next;
+        writeFoldState(sessionId, next);
+        setFold(next);
+      }, [sessionId]);
 
-      function toggleLedger() {
+      const toggleLedger = React.useCallback(() => {
         updateFold(previous => ({ ...previous, ledger: !previous.ledger }));
-      }
+      }, [updateFold]);
 
-      function toggleGroup(group, fallback) {
+      const toggleGroup = React.useCallback((key, fallback) => {
         updateFold(previous => ({
           ...previous,
           groups: {
             ...previous.groups,
-            [group.key]: !sameBoolean(previous.groups, group.key, fallback),
+            [key]: !sameBoolean(previous.groups, key, fallback),
           },
         }));
-      }
+      }, [updateFold]);
 
-      function toggleItem(item, fallback) {
+      const toggleItem = React.useCallback((id, fallback) => {
         updateFold(previous => ({
           ...previous,
           items: {
             ...previous.items,
-            [item.id]: !sameBoolean(previous.items, item.id, fallback),
+            [id]: !sameBoolean(previous.items, id, fallback),
           },
         }));
-      }
+      }, [updateFold]);
 
       return h('div', { className: 'dshpl-section' },
         h('style', null, CSS),
@@ -584,12 +610,10 @@ window.__ModuleLoader__.load({
         ),
         ledgerCollapsed ? null : h('div', { className: 'dshpl-groups', id: `${domBase}-body` },
           groups.map(group => {
-            const fallback = defaultGroupCollapsed(group, currentTurn);
-            const groupCollapsed = sameBoolean(fold.groups, group.key, fallback);
-            const label = dateLabel(group.key, t);
-            const openCount = group.items.filter(item => item.status === 'open').length;
-            const groupSummary = openCount > 0
-              ? format(t, 'group.summaryOpen', { open: openCount, total: group.items.length })
+            const groupCollapsed = sameBoolean(fold.groups, group.key, group.fallback);
+            const label = dateLabel(group.key, t, locale);
+            const groupSummary = group.openCount > 0
+              ? format(t, 'group.summaryOpen', { open: group.openCount, total: group.items.length })
               : format(t, 'group.summaryClosed', { total: group.items.length });
             const groupButtonId = `${domBase}-group-${group.key}`;
             const groupListId = `${domBase}-group-list-${group.key}`;
@@ -600,7 +624,7 @@ window.__ModuleLoader__.load({
                 id: groupButtonId,
                 'aria-expanded': !groupCollapsed,
                 'aria-controls': groupListId,
-                onClick: () => toggleGroup(group, fallback),
+                onClick: () => toggleGroup(group.key, group.fallback),
               },
                 h(Chevron, { open: !groupCollapsed }),
                 h('span', { className: 'dshpl-group-label' }, label),
@@ -618,8 +642,11 @@ window.__ModuleLoader__.load({
                   item,
                   currentTurn,
                   t,
+                  // t() is stable and reads the locale at call time; pass it so memo refreshes labels.
+                  locale,
                   collapsed: itemCollapsed,
-                  onToggle: () => toggleItem(item, itemFallback),
+                  fallback: itemFallback,
+                  onToggle: toggleItem,
                   domBase,
                 });
               })),
@@ -631,11 +658,12 @@ window.__ModuleLoader__.load({
 
     // The former sidebar prototype stored a per-session layout and an auto-open
     // marker. Clear only layouts that contain nothing but that old Plan tab, and
-    // the marker itself, so the native sidebar is left exactly as it was before.
+    // the marker itself, once; later loads skip this migration entirely.
     function cleanupLegacySidebarState() {
       try {
         const storage = window.localStorage;
         if (!storage || typeof storage.key !== 'function') return;
+        if (storage.getItem(LEGACY_CLEANUP_MARKER) === '1') return;
         const remove = [];
         for (let index = 0; index < storage.length; index += 1) {
           const key = storage.key(index);
@@ -655,6 +683,7 @@ window.__ModuleLoader__.load({
           }
         }
         for (const key of remove) storage.removeItem(key);
+        storage.setItem(LEGACY_CLEANUP_MARKER, '1');
       } catch {
         // Storage can be unavailable in restricted renderers; the section still works.
       }
@@ -677,7 +706,8 @@ window.__ModuleLoader__.load({
           const board = props.useProjection(PROJECTION);
           if (!board || !Array.isArray(board.items) || board.items.length === 0) return null;
           const sessionId = props.sessionId || 'session';
-          return h(PlanSectionBody, { key: sessionId, board, t, sessionId });
+          const locale = ctx.locale.getLocale().active;
+          return h(PlanSectionBody, { key: sessionId, board, t, sessionId, locale });
         }
 
         ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({

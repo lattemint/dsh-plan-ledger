@@ -4,6 +4,19 @@ import test from 'node:test';
 import vm from 'node:vm';
 
 const SOURCE = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+const MEMO_TYPE = 'dsh-plan-ledger.test.memo';
+
+function sameProps(left, right) {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every(key => Object.is(left[key], right[key]));
+}
+
+function depsChanged(previous, deps) {
+  return !deps || !previous || deps.length !== previous.length
+    || deps.some((dep, index) => !Object.is(dep, previous[index]));
+}
 
 function memoryStorage(seed) {
   const values = new Map(seed ?? []);
@@ -16,12 +29,16 @@ function memoryStorage(seed) {
   };
 }
 
-function createClient(storage) {
+function createClient(storage, options = {}) {
   let module;
-  const locale = { name: 'zh' };
+  const locale = {
+    name: 'zh',
+    getLocale() { return { active: locale.name }; },
+  };
   let dictionaries;
   const registrations = [];
   const effectLabels = [];
+  const localeListeners = new Set();
   let runtime = null;
 
   const fakeReact = {
@@ -40,13 +57,29 @@ function createClient(storage) {
     useEffect(effect, deps) {
       runtime.useEffect(effect, deps);
     },
+    useMemo(factory, deps) {
+      return runtime.useMemo(factory, deps);
+    },
+    useCallback(callback, deps) {
+      return runtime.useCallback(callback, deps);
+    },
+    useRef(initial) {
+      return runtime.useRef(initial);
+    },
+    memo(component, compare) {
+      return { $$typeof: MEMO_TYPE, type: component, compare };
+    },
   };
 
   const ctx = {
     locale: {
       register(_ns, dicts) { dictionaries = dicts; return () => {}; },
       bind(_ns) { return key => dictionaries[locale.name][key] ?? key; },
-      subscribe() { return () => {}; },
+      subscribe(listener) {
+        localeListeners.add(listener);
+        return () => localeListeners.delete(listener);
+      },
+      getLocale() { return { active: locale.name }; },
     },
     effect(fn, label) { effectLabels.push(label); fn(); },
     slots: {
@@ -67,6 +100,7 @@ function createClient(storage) {
       __ModuleLoader__: { load(definition) { module = definition; } },
     },
     console,
+    ...(options.Intl ? { Intl: options.Intl } : {}),
   });
   vm.runInContext(SOURCE, context, { filename: 'client.js' });
   assert.equal(module.id, 'dsh-plan-ledger');
@@ -86,6 +120,7 @@ function createClient(storage) {
   function createHarness(initialProps) {
     let props = initialProps;
     const instances = new Map();
+    const renderCounts = {};
     let dirty = false;
     let pendingEffects = [];
     let current = null;
@@ -98,19 +133,38 @@ function createClient(storage) {
       if (Array.isArray(node)) return node.map((child, index) => renderNode(child, `${path}[${index}]`));
       if (node === null || node === undefined || typeof node === 'boolean') return null;
       if (typeof node === 'string' || typeof node === 'number') return node;
-      if (typeof node.type === 'function') {
+      const memo = node.type && typeof node.type === 'object' && node.type.$$typeof === MEMO_TYPE
+        ? node.type
+        : null;
+      const ComponentType = memo ? memo.type : node.type;
+      if (typeof ComponentType === 'function') {
         const key = node.props && node.props.key !== undefined ? `:${String(node.props.key)}` : '';
-        const componentPath = `${path}/${node.type.name || 'Component'}${key}`;
+        const name = ComponentType.name || 'Component';
+        const componentPath = `${path}/${name}${key}`;
         let instance = instances.get(componentPath);
         if (!instance) {
           instance = { hooks: [] };
           instances.set(componentPath, instance);
         }
+        const nextProps = node.props || {};
+        if (memo && instance.rendered) {
+          const same = memo.compare
+            ? memo.compare(instance.previousProps, nextProps)
+            : sameProps(instance.previousProps, nextProps);
+          if (same) return instance.renderedOutput;
+        }
         const previous = current;
         current = { instance, index: 0, path: componentPath };
-        const output = node.type(node.props || {});
+        const output = ComponentType(nextProps);
         current = previous;
-        return renderNode(output, componentPath);
+        renderCounts[name] = (renderCounts[name] || 0) + 1;
+        const rendered = renderNode(output, componentPath);
+        if (memo) {
+          instance.rendered = true;
+          instance.previousProps = nextProps;
+          instance.renderedOutput = rendered;
+        }
+        return rendered;
       }
       const nextProps = { ...(node.props || {}) };
       const children = nextProps.children;
@@ -152,13 +206,39 @@ function createClient(storage) {
         };
         return [hook.value, dispatch];
       },
+      useMemo(factory, deps) {
+        const { instance, index } = current;
+        const hookIndex = index;
+        current.index += 1;
+        const previous = instance.hooks[hookIndex];
+        if (!previous || depsChanged(previous.deps, deps)) {
+          instance.hooks[hookIndex] = { value: factory(), deps };
+        }
+        return instance.hooks[hookIndex].value;
+      },
+      useCallback(callback, deps) {
+        const { instance, index } = current;
+        const hookIndex = index;
+        current.index += 1;
+        const previous = instance.hooks[hookIndex];
+        if (!previous || depsChanged(previous.deps, deps)) {
+          instance.hooks[hookIndex] = { value: callback, deps };
+        }
+        return instance.hooks[hookIndex].value;
+      },
+      useRef(initial) {
+        const { instance, index } = current;
+        const hookIndex = index;
+        current.index += 1;
+        if (!(hookIndex in instance.hooks)) instance.hooks[hookIndex] = { current: initial };
+        return instance.hooks[hookIndex];
+      },
       useEffect(effect, deps) {
         const { instance, index } = current;
         const hookIndex = index;
         current.index += 1;
         const previous = instance.hooks[hookIndex];
-        const changed = !previous || !deps || deps.length !== (previous.deps || []).length
-          || deps.some((dep, at) => !Object.is(dep, (previous.deps || [])[at]));
+        const changed = !previous || depsChanged(previous.deps, deps);
         if (!changed) return;
         pendingEffects.push(() => {
           if (previous && typeof previous.cleanup === 'function') previous.cleanup();
@@ -195,12 +275,17 @@ function createClient(storage) {
         target.props.onClick();
         return render();
       },
+      renderCounts() { return { ...renderCounts }; },
       fingerprint: () => [...instances.keys()].join('|'),
     };
   }
 
   return {
     locale,
+    setLocale(name) {
+      locale.name = name;
+      for (const listener of localeListeners) listener();
+    },
     effectLabels,
     definition: entry.registration.definition,
     PlanSection: Component,
@@ -419,6 +504,37 @@ test('date groups and individual items toggle and remember across remounts', () 
   assert.equal(storage.getItem('dsh.plan-ledger.folds.v1.session-b'), null);
 });
 
+test('fold toggles reuse derived groups and rerender only the affected item', () => {
+  const base = sampleBoard();
+  let scans = 0;
+  const items = new Proxy(base.items, {
+    get(target, property, receiver) {
+      if (property === Symbol.iterator) scans += 1;
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const board = { ...base, items };
+  const harness = createClient(memoryStorage()).createHarness({
+    sessionId: 'session-perf',
+    useProjection: () => board,
+  });
+
+  let tree = harness.render();
+  assert.equal(harness.renderCounts().PlanItem, 2);
+  const scansAfterMount = scans;
+  assert.ok(scansAfterMount > 0);
+
+  tree = harness.click(tree, button =>
+    button.props.className === 'dshpl-item-toggle' && /今天完成的条目/.test(textOf(button)));
+  assert.equal(harness.renderCounts().PlanItem, 3);
+  assert.equal(scans, scansAfterMount, 'fold changes must not regroup the board');
+
+  harness.click(tree, button =>
+    button.props.className === 'dshpl-item-toggle' && /今天完成的条目/.test(textOf(button)));
+  assert.equal(harness.renderCounts().PlanItem, 4);
+  assert.equal(scans, scansAfterMount, 'fold changes must not recount the board');
+});
+
 test('collapsing an active group and reopening the same conversation keeps it folded', () => {
   const storage = memoryStorage();
   const first = createClient(storage);
@@ -473,7 +589,7 @@ test('closing all items keeps history folded under its dates and says there are 
   assert.match(textOf(groupButtons(tree)[0]), /昨天.*共 1 项/);
 });
 
-test('legacy sidebar artifacts are removed only when they contain nothing else', () => {
+test('legacy sidebar cleanup runs once and leaves later storage alone', () => {
   const legacyOnly = {
     bySession: { a: { layout: { tabs: { t1: { id: 't1', kind: 'plan-ledger', contentId: 'sidebar://plan-ledger' } } } } },
   };
@@ -499,6 +615,13 @@ test('legacy sidebar artifacts are removed only when they contain nothing else',
   assert.equal(storage.getItem('dsh.sidebar-right.v1.session-b'), JSON.stringify(mixed));
   assert.equal(storage.getItem('dsh.sidebar-right.v1.session-c'), JSON.stringify(unrelated));
   assert.equal(storage.getItem('unrelated'), 'stay');
+  assert.equal(storage.getItem('dsh.plan-ledger.legacy-cleaned.v1'), '1');
+
+  storage.setItem('dsh.plan-ledger.auto-open.v1.session-new', '1');
+  storage.setItem('dsh.sidebar-right.v1.session-new', JSON.stringify(legacyOnly));
+  createClient(storage);
+  assert.equal(storage.getItem('dsh.plan-ledger.auto-open.v1.session-new'), '1');
+  assert.equal(storage.getItem('dsh.sidebar-right.v1.session-new'), JSON.stringify(legacyOnly));
 });
 
 test('English copy and fold labels follow the active locale', () => {
@@ -520,6 +643,74 @@ test('English copy and fold labels follow the active locale', () => {
   assert.equal(ledgerButton(tree).props.title, 'Collapse plan ledger');
   const firstItem = itemButtons(tree)[0];
   assert.equal(firstItem.props.title, 'Hide item details');
+});
+
+test('locale switches refresh memoized item labels', () => {
+  const client = createClient(memoryStorage());
+  const board = sampleBoard();
+  const harness = client.createHarness({
+    sessionId: 'session-locale-switch',
+    useProjection: () => board,
+  });
+  let tree = harness.render();
+  assert.match(textOf(tree), /今天未完成的条目/);
+  const renderedBefore = harness.renderCounts().PlanItem;
+
+  client.setLocale('en');
+  tree = harness.render();
+  assert.match(textOf(tree), /1 open/);
+  assert.match(textOf(tree), /Done when.*今天做完/);
+  assert.match(textOf(tree), /Progress.*已写完初稿/);
+  assert.equal(ledgerButton(tree).props.title, 'Collapse plan ledger');
+  assert.ok(harness.renderCounts().PlanItem > renderedBefore);
+});
+
+test('old date labels follow the locale code and reuse cached formatters', () => {
+  const year = new Date().getFullYear() - 1;
+  const timestamp = new Date(year, 2, 5, 12, 0, 0, 0).getTime();
+  const board = {
+    revision: 1,
+    currentTurn: 1,
+    counts: { open: 1, done: 0, cancelled: 0, total: 1 },
+    items: [{
+      id: 'P-1',
+      title: '旧日期条目',
+      status: 'open',
+      createdTurn: 1,
+      changedTurn: 1,
+      createdAt: timestamp,
+    }],
+  };
+
+  const zh = createClient(memoryStorage());
+  const zhHarness = zh.createHarness({
+    sessionId: 'session-age-zh',
+    useProjection: () => board,
+  });
+  const zhTree = zhHarness.render();
+  assert.match(textOf(groupButtons(zhTree)[0]), new RegExp(`${year}年3月5日`));
+  assert.doesNotMatch(textOf(groupButtons(zhTree)[0]), /Mar/);
+
+  let constructions = 0;
+  class CountingDateTimeFormat extends Intl.DateTimeFormat {
+    constructor(...args) {
+      super(...args);
+      constructions += 1;
+    }
+  }
+  const en = createClient(memoryStorage(), { Intl: { DateTimeFormat: CountingDateTimeFormat } });
+  en.locale.name = 'en';
+  const harness = en.createHarness({
+    sessionId: 'session-age-en',
+    useProjection: () => board,
+  });
+  let tree = harness.render();
+  assert.match(textOf(groupButtons(tree)[0]), new RegExp(`Mar 5, ${year}`));
+  assert.equal(constructions, 1);
+
+  tree = harness.click(tree, button => button.props.className === 'dshpl-item-toggle');
+  assert.match(textOf(tree), new RegExp(`Mar 5, ${year}`));
+  assert.equal(constructions, 1, 'the cached formatter should survive fold rerenders');
 });
 
 test('CSS keeps the strike-through and accessible fade floor without taking over scrolling', () => {

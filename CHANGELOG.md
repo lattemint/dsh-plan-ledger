@@ -1,5 +1,14 @@
 # 更新日志
 
+## 0.3.1
+
+- 变更类 `plan_board` 工具结果只回显摘要、当前计数与受影响条目；`read` 仍返回完整账本，长账本下调用输出不再随历史规模增长。
+- 会话面板条目使用 `React.memo`，折叠回调保持稳定，分组和本轮计数按账本缓存；调整折叠状态时只重渲染受影响的条目。
+- 账本校验与日志回放拒绝重复条目 ID；存在即非空的可选文本字段校验统一（`doneWhen`、`check`、`cancelReason` 与 `progress`、`nextStep` 一致）。
+- 旧右侧边栏原型清理只执行一次并写入 `dsh.plan-ledger.legacy-cleaned.v1` 标记，后续加载直接跳过。
+- 标题查重改用区域无关的小写和一次性未结项集合；折叠状态写入移出 `setState` 更新函数；日期格式按 locale 代码选择并缓存 `Intl.DateTimeFormat` 实例。
+- CI 的 `actions/checkout` 与 `actions/setup-node` 固定到 v4.4.0 的完整 commit SHA。
+
 ## 0.3.0
 
 - 将未完成摘要从每轮一次的 notice 改为 DSH 动态运行上下文：上下文压缩、同轮重试和重启后会重新投放，PTC 路径也不再依赖直接工具入口判断。

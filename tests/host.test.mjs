@@ -103,6 +103,8 @@ test('apply registers compact-safe runtime context and no turn-only pre-step not
   assert.match(toolDefinition.guidance.text, /上下文压缩或会话变长后/);
   assert.match(toolDefinition.guidance.text, /progress/);
   assert.match(toolDefinition.guidance.text, /nextStep/);
+  assert.match(toolDefinition.guidance.text, /变更操作的结果只回显受影响条目/);
+  assert.match(toolDefinition.description, /变更类操作只回显受影响条目和当前计数/);
 
   assert.equal(contextDefinition.text({}), '');
   let state = initialPlanState();
@@ -120,4 +122,11 @@ test('apply registers compact-safe runtime context and no turn-only pre-step not
   assert.match(text, /P-1「跨轮任务」/);
   assert.match(text, /进展：正在做；下一步：继续做/);
   assert.doesNotMatch(text, /system-reminder/);
+
+  const rendered = toolDefinition.output.render({
+    action: 'add',
+    items: [{ title: '跨轮任务' }],
+  }, next.board);
+  assert.equal(rendered[0].type, 'text');
+  assert.match(rendered[0].text, /P-1 跨轮任务/);
 });
