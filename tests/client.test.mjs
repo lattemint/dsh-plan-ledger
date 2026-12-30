@@ -271,7 +271,7 @@ function sampleBoard(currentTurn = 7) {
       },
       {
         id: 'P-2', title: '今天未完成的条目', status: 'open', createdTurn: 7, changedTurn: 7,
-        createdAt: today, doneWhen: '今天做完',
+        createdAt: today, doneWhen: '今天做完', progress: '已写完初稿', nextStep: '补测试',
       },
       {
         id: 'P-3', title: '今天完成的条目', status: 'done', createdTurn: 7, changedTurn: 7, closedTurn: 7,
@@ -328,6 +328,8 @@ test('default fold: old date groups and old items collapse, active work stays op
   assert.deepEqual(openItems.map(button => button.props['aria-expanded']), [true, true]);
   assert.match(text, /今天未完成的条目/);
   assert.match(text, /完成条件.*今天做完/);
+  assert.match(text, /当前进展.*已写完初稿/);
+  assert.match(text, /下一步.*补测试/);
   assert.match(text, /今天完成的条目/);
   assert.match(text, /结项依据.*今天核验/);
 
@@ -370,6 +372,7 @@ test('date groups and individual items toggle and remember across remounts', () 
   tree = harness.click(tree, button => button.props.className === 'dshpl-item-toggle' && /今天未完成的条目/.test(textOf(button)));
   assert.equal(itemButtons(tree).find(button => /今天未完成的条目/.test(textOf(button))).props['aria-expanded'], false);
   assert.doesNotMatch(textOf(tree), /今天做完/);
+  assert.doesNotMatch(textOf(tree), /已写完初稿|补测试/);
   assert.match(textOf(tree), /今天未完成的条目/);
 
   // Collapse the whole ledger.
@@ -512,6 +515,8 @@ test('English copy and fold labels follow the active locale', () => {
   assert.match(text, /Done/);
   assert.match(text, /Open/);
   assert.match(text, /Done when/);
+  assert.match(text, /Progress.*已写完初稿/);
+  assert.match(text, /Next step.*补测试/);
   assert.equal(ledgerButton(tree).props.title, 'Collapse plan ledger');
   const firstItem = itemButtons(tree)[0];
   assert.equal(firstItem.props.title, 'Hide item details');

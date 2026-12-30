@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
       'status.done': '已完成',
       'status.cancelled': '已取消',
       'detail.criterion': '完成条件',
+      'detail.progress': '当前进展',
+      'detail.nextStep': '下一步',
       'detail.check': '结项依据',
       'detail.reason': '取消原因',
       'group.today': '今天',
@@ -48,6 +50,8 @@ window.__ModuleLoader__.load({
       'status.done': 'Done',
       'status.cancelled': 'Cancelled',
       'detail.criterion': 'Done when',
+      'detail.progress': 'Progress',
+      'detail.nextStep': 'Next step',
       'detail.check': 'Verified',
       'detail.reason': 'Cancelled because',
       'group.today': 'Today',
@@ -460,22 +464,21 @@ window.__ModuleLoader__.load({
       const closed = item.status !== 'open';
       const statusText = t(`status.${item.status}`);
       const detailsId = `${domBase}-item-${item.id}`;
-      let detail = null;
-      if (item.status === 'open' && item.doneWhen) {
-        detail = h('p', { className: 'dshpl-detail' },
-          h('span', { className: 'dshpl-detail-label' }, t('detail.criterion')),
-          item.doneWhen,
-        );
+      const details = [];
+      if (item.status === 'open') {
+        if (item.doneWhen) {
+          details.push({ key: 'criterion', label: t('detail.criterion'), value: item.doneWhen });
+        }
+        if (item.progress) {
+          details.push({ key: 'progress', label: t('detail.progress'), value: item.progress });
+        }
+        if (item.nextStep) {
+          details.push({ key: 'nextStep', label: t('detail.nextStep'), value: item.nextStep });
+        }
       } else if (item.status === 'done' && item.check) {
-        detail = h('p', { className: 'dshpl-detail' },
-          h('span', { className: 'dshpl-detail-label' }, t('detail.check')),
-          item.check,
-        );
+        details.push({ key: 'check', label: t('detail.check'), value: item.check });
       } else if (item.status === 'cancelled' && item.cancelReason) {
-        detail = h('p', { className: 'dshpl-detail' },
-          h('span', { className: 'dshpl-detail-label' }, t('detail.reason')),
-          item.cancelReason,
-        );
+        details.push({ key: 'reason', label: t('detail.reason'), value: item.cancelReason });
       }
       return h('li', {
         className: `dshpl-item dshpl-item--${item.status} dshpl-item--${closed ? 'closed' : 'open'} dshpl-item--${tier}`,
@@ -503,7 +506,13 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dshpl-id' }, item.id),
             item.createdTurn === currentTurn ? h('span', { className: 'dshpl-new' }, t('item.new')) : null,
           ),
-          detail,
+          details.map(detail => h('p', {
+            key: detail.key,
+            className: `dshpl-detail dshpl-detail--${detail.key}`,
+          },
+            h('span', { className: 'dshpl-detail-label' }, detail.label),
+            detail.value,
+          )),
         ),
       );
     }

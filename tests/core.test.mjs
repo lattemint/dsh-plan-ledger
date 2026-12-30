@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CONTEXT_SOURCE,
   META_KIND,
+  describeBoard,
   fadeTier,
   foldPlanState,
   initialPlanState,
   isPlanBoard,
   isPlanState,
+  openItemDetailText,
   planBoardSchema,
   planStateSchema,
   reducePlan,
@@ -151,15 +152,26 @@ test('cancel, revise, reopen and re-complete keep identity and reset the fade cl
   let next = reduce(state, { action: 'add', items: [{ title: 'todo1' }] });
   state = applyResult(state, next.board);
 
-  next = reduce(state, { action: 'revise', id: 'P-1', title: 'todo1（修订）', doneWhen: '测试通过' });
+  next = reduce(state, {
+    action: 'revise',
+    id: 'P-1',
+    title: 'todo1（修订）',
+    doneWhen: '测试通过',
+    progress: '已查完资料',
+    nextStep: '编写测试',
+  });
   state = applyResult(state, next.board);
   assert.equal(state.board.items[0].id, 'P-1');
   assert.equal(state.board.items[0].title, 'todo1（修订）');
   assert.equal(state.board.items[0].doneWhen, '测试通过');
+  assert.equal(state.board.items[0].progress, '已查完资料');
+  assert.equal(state.board.items[0].nextStep, '编写测试');
 
   next = reduce(state, { action: 'cancel', id: 'P-1', reason: '被新方向取代' });
   state = applyResult(state, next.board);
   assert.equal(state.board.items[0].status, 'cancelled');
+  assert.equal(state.board.items[0].progress, undefined);
+  assert.equal(state.board.items[0].nextStep, undefined);
   assert.throws(() => reduce(state, { action: 'revise', id: 'P-1', title: 'x' }), /reopen it before revising/);
 
   state = foldPlanState(state, { type: 'turn/start', data: { turn: 2 } });
@@ -169,6 +181,8 @@ test('cancel, revise, reopen and re-complete keep identity and reset the fade cl
   assert.equal(state.board.items[0].status, 'open');
   assert.equal(state.board.items[0].closedTurn, undefined);
   assert.equal(state.board.items[0].cancelReason, undefined);
+  assert.equal(state.board.items[0].progress, undefined);
+  assert.equal(state.board.items[0].nextStep, undefined);
   assert.equal(fadeTier(state.board.items[0], state.board.currentTurn), 'open');
 
   next = reduce(state, { action: 'complete', id: 'P-1', check: '重新核验通过' });
@@ -193,21 +207,107 @@ test('PTC sub-dispatch metadata also drives the board; failed dispatches do not'
   assert.equal(rejected, state);
 });
 
-test('the injected-context marker changes internal state without changing the wire board reference', () => {
+test('progress and nextStep are open-item working memory and can be revised or cleared', () => {
   let state = initialPlanState();
   state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
-  const before = state.board;
+  let next = reduce(state, {
+    action: 'add',
+    items: [{
+      title: '长任务',
+      doneWhen: '交付报告',
+      progress: '已完成调研',
+      nextStep: '整理提纲',
+    }],
+  });
+  state = applyResult(state, next.board);
+  assert.equal(state.board.items[0].progress, '已完成调研');
+  assert.equal(state.board.items[0].nextStep, '整理提纲');
+  assert.match(describeBoard(state.board, { action: 'add' }), /进展：已完成调研；下一步：整理提纲/);
+  assert.equal(
+    openItemDetailText({ doneWhen: '先做。', progress: '进行中；', nextStep: '继续。' }),
+    '完成条件：先做；进展：进行中；下一步：继续。',
+  );
+
+  next = reduce(state, { action: 'revise', id: 'P-1', progress: '已写完提纲', nextStep: '补实验数据' });
+  state = applyResult(state, next.board);
+  assert.equal(state.board.items[0].title, '长任务');
+  assert.equal(state.board.items[0].doneWhen, '交付报告');
+  assert.equal(state.board.items[0].progress, '已写完提纲');
+  assert.equal(state.board.items[0].nextStep, '补实验数据');
+
+  next = reduce(state, { action: 'revise', id: 'P-1', progress: '', nextStep: '' });
+  state = applyResult(state, next.board);
+  assert.equal(state.board.items[0].progress, undefined);
+  assert.equal(state.board.items[0].nextStep, undefined);
+  assert.equal(state.board.items[0].title, '长任务');
+  assert.equal(state.board.items[0].doneWhen, '交付报告');
+
+  assert.throws(() => reduce(state, { action: 'revise', id: 'P-1' }), /at least one of title, doneWhen, progress, nextStep/);
+  assert.throws(
+    () => reduce(state, { action: 'revise', id: 'P-1', progress: 'x'.repeat(501) }),
+    /progress must be at most 500 characters/,
+  );
+  assert.throws(
+    () => reduce(state, { action: 'revise', id: 'P-1', nextStep: 'x'.repeat(301) }),
+    /nextStep must be at most 300 characters/,
+  );
+
+  next = reduce(state, { action: 'revise', id: 'P-1', progress: '完成中', nextStep: '收尾' });
+  state = applyResult(state, next.board);
+  next = reduce(state, { action: 'complete', id: 'P-1', check: '报告已交付' });
+  state = applyResult(state, next.board);
+  assert.equal(state.board.items[0].status, 'done');
+  assert.equal(state.board.items[0].progress, undefined);
+  assert.equal(state.board.items[0].nextStep, undefined);
+  assert.equal(isPlanBoard({
+    ...state.board,
+    items: [{ ...state.board.items[0], progress: '不应出现在结项上' }],
+  }), false);
+});
+
+test('compaction events and legacy plan notices do not disturb the board', () => {
+  let state = initialPlanState();
+  state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
+  const added = reduce(state, { action: 'add', items: [{ title: '压缩后保留', progress: '进行中', nextStep: '下一步' }] });
+  state = applyResult(state, added.board);
+  const before = state;
+
+  for (const [type, data] of [
+    ['compaction/start', { compactionId: 'c1', turn: 1 }],
+    ['compaction/summary', { compactionId: 'c1', summary: [] }],
+    ['compaction/end', { compactionId: 'c1', turn: 1 }],
+    ['compaction/prune', { shadowedSeqs: [1] }],
+  ]) {
+    assert.equal(foldPlanState(state, { type, data }), before);
+  }
+  const legacyNotice = {
+    type: 'user/message',
+    data: { turn: 1, source: { kind: '计划账本', form: 'notice', summary: '1 项未完成' }, content: [] },
+  };
+  assert.equal(foldPlanState(state, legacyNotice), before);
+  assert.equal(state.board.items[0].progress, '进行中');
+  assert.equal(state.board.items[0].nextStep, '下一步');
+});
+
+test('legacy board.v1 metadata is still readable after the item format extension', () => {
+  let state = initialPlanState();
+  state = foldPlanState(state, { type: 'turn/start', data: { turn: 1 } });
   state = foldPlanState(state, {
-    type: 'user/message',
-    data: { source: { kind: CONTEXT_SOURCE } },
+    type: 'tool/result',
+    data: {
+      turn: 1,
+      message: { isError: false },
+      meta: {
+        kind: 'dsh-plan-ledger/board.v1',
+        revision: 1,
+        items: [{ id: 'P-1', title: '旧账本条目', status: 'open', createdTurn: 1, changedTurn: 1 }],
+      },
+    },
   });
-  assert.equal(state.injectedTurn, 1);
-  assert.equal(state.board, before);
-  const repeated = foldPlanState(state, {
-    type: 'user/message',
-    data: { source: { kind: CONTEXT_SOURCE } },
-  });
-  assert.equal(repeated, state);
+  assert.equal(state.board.revision, 1);
+  assert.equal(state.board.items[0].title, '旧账本条目');
+  assert.equal(state.board.items[0].progress, undefined);
+  assert.equal(state.board.items[0].nextStep, undefined);
 });
 
 test('accepted results stamp new items with event time and preserve createdAt across later revisions', () => {

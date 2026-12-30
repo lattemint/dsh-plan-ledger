@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Plan ledger",
-    "description": "A read-only, long-lived plan section inside the native Session panel (the panel that lists the current environment and subagents), grouped by creation date, one per conversation. The assistant records and updates items through the plan_board tool; completed or cancelled items stay in place with a strike-through and fade over turns, while open items remain until explicitly closed. The whole ledger, date groups and individual items fold independently, and those viewing preferences are remembered per conversation in this browser. The section is separate from the temporary todo_write list; only the assistant writes and the user only reads."
+    "description": "A read-only, long-lived plan and cross-turn working memory inside the native Session panel (the panel that lists the current environment and subagents), grouped by creation date, one per conversation. The assistant records and updates items through the plan_board tool and can keep a current progress note and next step on open items; after context compaction, open items are still provided to the assistant as dynamic runtime context. Completed or cancelled items stay in place with a strike-through and fade over turns, while open items remain until explicitly closed. The whole ledger, date groups and individual items fold independently, and those viewing preferences are remembered per conversation in this browser. The section is separate from the temporary todo_write list; only the assistant writes and the user only reads."
   }
 }
